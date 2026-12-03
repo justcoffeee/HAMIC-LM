@@ -23,6 +23,8 @@ _VNCORENLP_FILES = (
     "models/wordsegmenter/wordsegmenter.rdr",
 )
 
+_SHARED_MODEL: Any = None
+
 
 def align_words(text: str, words: list[str]) -> list[tuple[str, int, int]]:
     """``(word, start, end)`` of each segmented ``word`` (syllables joined by ``_``) in ``text``.
@@ -112,14 +114,19 @@ class RDRSegmenter:
             _ensure_java_home()
             import py_vncorenlp  # optional dependency (pyjnius), needs a Java runtime
 
-            self._download()
-            cwd = os.getcwd()  # py_vncorenlp changes the working directory
-            try:
-                self._model = py_vncorenlp.VnCoreNLP(
-                    annotators=["wseg"], save_dir=str(self.save_dir)
-                )
-            finally:
-                os.chdir(cwd)
+            global _SHARED_MODEL
+            if _SHARED_MODEL is None:
+                # One JVM per process, and its classpath is fixed once it starts: every
+                # segmenter (one per task) shares the first VnCoreNLP instance.
+                self._download()
+                cwd = os.getcwd()  # py_vncorenlp changes the working directory
+                try:
+                    _SHARED_MODEL = py_vncorenlp.VnCoreNLP(
+                        annotators=["wseg"], save_dir=str(self.save_dir)
+                    )
+                finally:
+                    os.chdir(cwd)
+            self._model = _SHARED_MODEL
         return self._model
 
     def words(self, text: str) -> list[str]:
