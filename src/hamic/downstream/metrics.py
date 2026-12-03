@@ -2,7 +2,8 @@
 
 * Classification: accuracy, macro F1 and weighted F1 (HuITBERT reports weighted F1).
 * Sequence labelling: entity-level micro F1 over BIO spans (seqeval convention, the usual
-  NER metric) and token-level weighted F1 (what HuITBERT reports for PhoNER and POS).
+  NER metric; PhoNER_COVID19 also reports the macro F1 over entity types), token accuracy
+  (the usual POS metric) and token-level weighted F1 (what HuITBERT reports for PhoNER and POS).
 * Extractive QA with unanswerable questions: SQuAD 2.0 exact match and token F1.
 """
 
@@ -17,7 +18,9 @@ from collections.abc import Sequence
 __all__ = [
     "classification_scores",
     "entity_f1",
+    "entity_scores",
     "qa_scores",
+    "token_accuracy",
     "token_weighted_f1",
 ]
 
@@ -64,6 +67,16 @@ def token_weighted_f1(
     return scores["weighted_f1"]
 
 
+def token_accuracy(predictions: Sequence[Sequence[str]], labels: Sequence[Sequence[str]]) -> float:
+    """Share of tokens whose tag is right (percentage)."""
+    pairs = [
+        (p, y)
+        for pred, gold in zip(predictions, labels, strict=True)
+        for p, y in zip(pred, gold, strict=True)
+    ]
+    return round(100 * sum(p == y for p, y in pairs) / (len(pairs) or 1), 2)
+
+
 def _spans(tags: Sequence[str]) -> set[tuple[int, int, str]]:
     """BIO (or IOB2) spans ``(start, end, type)``; a stray ``I-`` opens a new span."""
     spans: set[tuple[int, int, str]] = set()
@@ -79,15 +92,34 @@ def _spans(tags: Sequence[str]) -> set[tuple[int, int, str]]:
     return spans
 
 
-def entity_f1(predictions: Sequence[Sequence[str]], labels: Sequence[Sequence[str]]) -> float:
-    """Entity-level micro F1 over BIO spans (percentage)."""
-    tp = fp = fn = 0
+def entity_scores(
+    predictions: Sequence[Sequence[str]], labels: Sequence[Sequence[str]]
+) -> dict[str, float]:
+    """Strict entity-level scores over BIO spans (percentages).
+
+    A predicted entity counts only when its span and type both match. ``entity_f1`` is the
+    micro F1 over all entities; ``entity_macro_f1`` averages the F1 of every gold entity type.
+    """
+    counts: dict[str, list[int]] = {}
     for pred, gold in zip(predictions, labels, strict=True):
         p, g = _spans(pred), _spans(gold)
-        tp += len(p & g)
-        fp += len(p - g)
-        fn += len(g - p)
-    return round(100 * _f1(tp, fp, fn), 2)
+        for span in p | g:
+            tp_fp_fn = counts.setdefault(span[2], [0, 0, 0])
+            if span in p and span in g:
+                tp_fp_fn[0] += 1
+            elif span in p:
+                tp_fp_fn[1] += 1
+            else:
+                tp_fp_fn[2] += 1
+    tp, fp, fn = (sum(c[i] for c in counts.values()) for i in range(3))
+    gold_types = [c for c in counts.values() if c[0] + c[2]]
+    macro = sum(_f1(*c) for c in gold_types) / (len(gold_types) or 1)
+    return {"entity_f1": round(100 * _f1(tp, fp, fn), 2), "entity_macro_f1": round(100 * macro, 2)}
+
+
+def entity_f1(predictions: Sequence[Sequence[str]], labels: Sequence[Sequence[str]]) -> float:
+    """Entity-level micro F1 over BIO spans (percentage)."""
+    return entity_scores(predictions, labels)["entity_f1"]
 
 
 _PUNCT = re.compile(f"[{re.escape(string.punctuation)}“”‘’…–—]")

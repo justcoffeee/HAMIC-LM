@@ -680,6 +680,30 @@ def _parser() -> argparse.ArgumentParser:
     downstream.add_argument("--workdir", default=".hamic-downstream")
     downstream.add_argument("--out", help="write results as JSON")
     downstream.set_defaults(func=_cmd_downstream)
+
+    bench = sub.add_parser(
+        "bench", help="compare encoders on the downstream benchmark (shared heads, many seeds)"
+    ).add_subparsers(dest="bench_command", required=True)
+    for name, helptext in (
+        ("run", "run every missing search and final run (resumable)"),
+        ("summarize", "mean and sample std over the final runs"),
+    ):
+        cmd = bench.add_parser(name, help=helptext)
+        cmd.add_argument("--config", default="configs/downstream/benchmark.yaml")
+        cmd.add_argument("--results", default="results/benchmark", help="local result files")
+        cmd.add_argument(
+            "--remote", help="mirror results to hf-dataset:<namespace/repo> or local:<dir>"
+        )
+        cmd.add_argument("--tasks", nargs="+", help="subset of the config's tasks")
+        cmd.add_argument("--backbones", nargs="+", help="subset of the config's encoders")
+        if name == "run":
+            cmd.add_argument("--phases", nargs="+", default=["search", "final"])
+            cmd.add_argument("--device", default="auto")
+            cmd.add_argument("--cache-dir", default=".hamic-bench")
+            cmd.add_argument("--hours", type=float, help="start no new run after this many hours")
+            cmd.set_defaults(func=_cmd_bench_run)
+        else:
+            cmd.set_defaults(func=_cmd_bench_summarize)
     return parser
 
 
@@ -755,6 +779,50 @@ def _cmd_downstream(args: argparse.Namespace) -> int:
         _print_json({name: {"mean": result.mean, "std": result.std, "metric": result.metric}})
         if args.out:
             Path(args.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return 0
+
+
+def _bench_store(args: argparse.Namespace) -> Any:
+    from hamic.downstream.results import ResultStore
+
+    remote = _store(args.remote) if args.remote else None
+    store = ResultStore(args.results, remote=remote)
+    pulled = store.pull()
+    if pulled:
+        print(f"pulled {pulled} result files from {args.remote}", flush=True)
+    return store
+
+
+def _cmd_bench_run(args: argparse.Namespace) -> int:
+    import time
+
+    from hamic.downstream.benchmark import BenchmarkConfig, run_benchmark
+
+    config = BenchmarkConfig.from_yaml(args.config)
+    deadline = time.monotonic() + args.hours * 3600 if args.hours else None
+    counts = run_benchmark(
+        config,
+        _bench_store(args),
+        args.cache_dir,
+        phases=args.phases,
+        tasks=args.tasks,
+        backbones=args.backbones,
+        device=args.device,
+        deadline=deadline,
+        log=lambda line: print(line, flush=True),
+    )
+    _print_json(counts)
+    return 0
+
+
+def _cmd_bench_summarize(args: argparse.Namespace) -> int:
+    from hamic.downstream.benchmark import BenchmarkConfig
+    from hamic.downstream.results import summarize
+
+    config = BenchmarkConfig.from_yaml(args.config)
+    store = _bench_store(args)
+    summarize(store, args.tasks or config.tasks, args.backbones or config.backbones)
+    print((store.root / "summary.md").read_text(encoding="utf-8"))
     return 0
 
 

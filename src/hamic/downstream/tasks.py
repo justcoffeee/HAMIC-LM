@@ -1,14 +1,19 @@
 """The HAMIC Vietnamese downstream suite: nine tasks on eight datasets.
 
 The task set follows HuITBERT's benchmark (so results can be compared with it), with
-two documented deviations:
+documented deviations:
 
 * VLSP-2013 POS is not publicly available; POS uses Universal Dependencies Vietnamese-VTB.
 * UIT-ViQuAD2.0's public test answers are hidden; its validation split is the test set and
   10% of training articles (grouped by title, so passages never leak) form the dev set.
   VToC has no dev split; 10% of its training rows (seeded) form the dev set.
+* PhoNER_COVID19 is read from VinAI's repository: the community Hub copy's test split is a
+  copy of its validation split, and the official 3,000-sentence test set is missing there.
 
-Every dataset is pinned to a Hub revision. All of them are used for research evaluation only;
+:data:`BENCHMARK` is the six-task subset of the backbone comparison
+(``docs/downstream/data-decisions.md``).
+
+Every dataset is pinned to a revision. All of them are used for research evaluation only;
 licences are recorded per task.
 """
 
@@ -20,7 +25,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["TASKS", "TaskData", "TaskSpec", "load_task", "task_texts"]
+__all__ = ["BENCHMARK", "TASKS", "TaskData", "TaskSpec", "load_task", "task_texts"]
 
 
 @dataclass(frozen=True)
@@ -38,12 +43,16 @@ class TaskSpec:
             carved from ``train``.
         fields: Column names: ``text`` (and ``text_b``) for classification, ``tokens``
             for tagging, ``label``.
-        metric: Headline metric: ``weighted_f1``, ``entity_f1`` or ``f1`` (QA).
+        metric: Headline metric: ``accuracy``, ``macro_f1``, ``weighted_f1``,
+            ``entity_f1`` or ``f1`` (QA).
         licence: Licence as published (``None``: not stated).
         note: Deviations from the reference benchmark.
         parquet: Split name -> parquet file path at ``revision``, for datasets whose
             loading script the ``datasets`` library no longer runs (read from the Hub's
             ``refs/convert/parquet`` commit instead).
+        files: Split name -> URL of a JSON-lines file at ``revision`` (datasets published
+            outside the Hub). ``dataset`` then names the source repository.
+        word_files: Like ``files``, the word-segmented version (for word-level models).
     """
 
     name: str
@@ -57,6 +66,19 @@ class TaskSpec:
     licence: str | None = None
     note: str = ""
     parquet: dict[str, str] = field(default_factory=dict)
+    files: dict[str, str] = field(default_factory=dict)
+    word_files: dict[str, str] = field(default_factory=dict)
+
+
+_PHONER = "https://raw.githubusercontent.com/VinAIResearch/PhoNER_COVID19/{rev}/data/{level}/{split}_{level}.json"
+_PHONER_REV = "9af190aa76adcfad0a2d14fab9bcab2b252c9c2e"
+
+
+def _phoner(level: str) -> dict[str, str]:
+    return {
+        split: _PHONER.format(rev=_PHONER_REV, level=level, split=split)
+        for split in ("train", "dev", "test")
+    }
 
 
 _VSFC_PARQUET = {
@@ -71,12 +93,16 @@ TASKS: dict[str, TaskSpec] = {
         TaskSpec(
             "phoner",
             "token",
-            "hungphongtrn/PhoNer_Covid19",
-            "7803a7d58c2d31a90a14e3776811f176a2e5878a",
-            splits={"train": "train", "dev": "validation", "test": "test"},
+            "VinAIResearch/PhoNER_COVID19",
+            _PHONER_REV,
+            splits={"train": "train", "dev": "dev", "test": "test"},
             fields={"tokens": "words", "label": "tags"},
             metric="entity_f1",
-            note="Syllable-level PhoNER_COVID19 (community copy); test has 2000 sentences.",
+            licence="research/education only; no redistribution (VinAI terms)",
+            note="Official syllable-level files from GitHub (5,027/2,000/3,000 sentences); "
+            "the Hub copy's test split duplicates its validation split.",
+            files=_phoner("syllable"),
+            word_files=_phoner("word"),
         ),
         TaskSpec(
             "vsmec",
@@ -93,6 +119,7 @@ TASKS: dict[str, TaskSpec] = {
             "16c4f67cf509d4f9f36ca5b63c5503c7c8830557",
             splits={"train": "train", "dev": "validation", "test": "test"},
             fields={"text": "free_text", "label": "label_id"},
+            metric="macro_f1",
             licence="cc-by-nc-sa-4.0",
         ),
         TaskSpec(
@@ -121,6 +148,7 @@ TASKS: dict[str, TaskSpec] = {
             config="vi_vtb",
             splits={"train": "train", "dev": "dev", "test": "test"},
             fields={"tokens": "tokens", "label": "upos"},
+            metric="accuracy",
             licence="cc-by-sa-4.0 (UD_Vietnamese-VTB)",
             note="Replaces VLSP-2013 POS, which is not publicly available.",
         ),
@@ -156,11 +184,15 @@ TASKS: dict[str, TaskSpec] = {
             config="vtoc",
             splits={"train": "train", "test": "validation"},
             fields={"text": "sentence", "label": "label"},
+            metric="accuracy",
             licence="cc-by-nc-nd-4.0 (VToC)",
             note="No dev split: 10% of training rows (seeded) form the dev set.",
         ),
     ]
 }
+
+#: Tasks of the backbone comparison, in report order.
+BENCHMARK: tuple[str, ...] = ("phoner", "vsmec", "vihsd", "viquad2", "vtoc", "pos")
 
 
 @dataclass
@@ -201,9 +233,17 @@ def _parse(value: Any) -> Any:
     return value
 
 
-def load_task(spec: TaskSpec, cache_dir: str | None = None) -> TaskData:
-    """Download (pinned) and normalize every split of ``spec``."""
-    raw = {role: _load_split(spec, split, cache_dir) for role, split in spec.splits.items()}
+def load_task(spec: TaskSpec, cache_dir: str | None = None, words: bool = False) -> TaskData:
+    """Download (pinned) and normalize every split of ``spec``.
+
+    Args:
+        spec: The task.
+        cache_dir: Download cache.
+        words: Use the task's word-segmented files when it has them (word-level models such as
+            PhoBERT); tokens then join the syllables of a word with ``_``.
+    """
+    files = spec.word_files if words and spec.word_files else spec.files
+    raw = {role: _load_split(spec, split, cache_dir, files) for role, split in spec.splits.items()}
     if spec.kind == "qa":
         splits = {role: [_qa_row(r) for r in rows] for role, rows in raw.items()}
         if "dev" not in splits:
@@ -216,8 +256,7 @@ def load_task(spec: TaskSpec, cache_dir: str | None = None) -> TaskData:
         return TaskData(spec, splits, [])
 
     label_field = spec.fields["label"]
-    feature = raw["train"].features[label_field]
-    names = _label_names(feature)
+    names = None if files else _label_names(raw["train"].features[label_field])
     splits = {}
     for role, rows in raw.items():
         if spec.kind == "token":
@@ -254,7 +293,12 @@ def load_task(spec: TaskSpec, cache_dir: str | None = None) -> TaskData:
     return TaskData(spec, splits, labels)
 
 
-def _load_split(spec: TaskSpec, split: str, cache_dir: str | None) -> Any:
+def _load_split(
+    spec: TaskSpec, split: str, cache_dir: str | None, files: dict[str, str] | None = None
+) -> Any:
+    if files:
+        return _read_json_lines(files[split], cache_dir)
+
     from datasets import load_dataset
 
     if spec.parquet:
@@ -263,6 +307,24 @@ def _load_split(spec: TaskSpec, split: str, cache_dir: str | None) -> Any:
     return load_dataset(
         spec.dataset, spec.config, split=split, revision=spec.revision, cache_dir=cache_dir
     )
+
+
+def _read_json_lines(url: str, cache_dir: str | None) -> list[dict[str, Any]]:
+    """Rows of a JSON-lines file at a pinned URL, cached under ``cache_dir``."""
+    import json
+    import urllib.request
+    from pathlib import Path
+
+    root = Path(cache_dir or Path.home() / ".cache" / "hamic" / "downstream") / "files"
+    path = root / hashlib.sha256(url.encode()).hexdigest()[:16] / url.rsplit("/", 1)[-1]
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(path.suffix + ".part")
+        with urllib.request.urlopen(url, timeout=120) as response:
+            partial.write_bytes(response.read())
+        partial.replace(path)
+    with path.open(encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
 
 
 def _label_names(feature: Any) -> list[str] | None:

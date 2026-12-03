@@ -6,6 +6,7 @@ import pytest
 
 from hamic.data import TokenizedCorpus
 from hamic.downstream import (
+    BENCHMARK,
     TASKS,
     FinetuneConfig,
     TaskData,
@@ -44,6 +45,10 @@ def test_qa_scores_handle_unanswerable_questions():
 
 def test_registry_is_pinned_and_complete():
     assert len(TASKS) == 9
+    assert set(BENCHMARK) <= set(TASKS)
+    phoner = TASKS["phoner"]
+    assert phoner.files["test"].endswith("test_syllable.json")
+    assert phoner.revision in phoner.files["test"]
     for spec in TASKS.values():
         assert len(spec.revision) == 40
         assert spec.kind in {"sequence", "pair", "token", "qa"}
@@ -110,7 +115,12 @@ def test_token_task_labels_every_syllable(model_dir, tokenized):  # noqa: F811
         ["B-LOC", "I-LOC", "O"],
     )
     result = _run(model_dir, tokenized, data)
-    assert set(result.test_by_seed[1]) == {"entity_f1", "weighted_f1"}
+    assert set(result.test_by_seed[1]) == {
+        "entity_f1",
+        "entity_macro_f1",
+        "accuracy",
+        "weighted_f1",
+    }
 
 
 def test_qa_task_runs_with_unanswerable_questions(model_dir, tokenized):  # noqa: F811

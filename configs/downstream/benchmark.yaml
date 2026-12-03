@@ -1,0 +1,59 @@
+# Encoder comparison on the six-task Vietnamese benchmark (docs/downstream/data-decisions.md).
+# Only the encoder changes: heads, protocol and metrics are shared (hamic.downstream.benchmark).
+#
+# 1. search: every setting of the encoder's grid x its search seeds, scored on dev only.
+# 2. final:  the best setting (mean dev) x final_seeds; test reported at the best dev epoch.
+
+tasks: [phoner, vsmec, vihsd, viquad2, vtoc, pos]
+
+# HuITBERT has no public weights (not listed). Other registered encoders: xlmr-large,
+# phobert-base-v2, phobert-large, sealion-modernbert-600m.
+backbones:
+  - vimobert-s
+  - mbert
+  - xlmr-base
+  - mdeberta-v3
+  - bamibert
+  - phobert-base
+  - visobert
+  - cafebert
+  - sealion-modernbert-300m
+
+final_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+search_seeds: [101]            # other encoders
+search_seeds_ours: [101, 102]  # ViMoBERT: two seeds per setting, less noise in the choice
+
+grids:
+  # Other encoders: the usual rates of their papers (PhoNER 5e-5, ViSoBERT/ViGLUE 2e-5).
+  base:
+    learning_rates: [2.0e-5, 5.0e-5]
+    batch_sizes: [32]
+  large:
+    learning_rates: [1.0e-5, 2.0e-5]
+    batch_sizes: [32]
+  # ViMoBERT (ModernBERT encoders fine-tune well at higher rates).
+  ours:
+    learning_rates: [2.0e-5, 3.0e-5, 5.0e-5, 8.0e-5, 1.0e-4]
+    batch_sizes: [16, 32]
+    warmup_ratios: [0.1]
+
+# Per-task overrides of a grid group, e.g. a smaller grid for the expensive QA task:
+task_grids:
+  viquad2:
+    ours:
+      learning_rates: [3.0e-5, 5.0e-5, 8.0e-5]
+      batch_sizes: [32]
+
+protocol:
+  max_epochs: 10
+  patience: 3
+  weight_decay: 0.01
+  grad_clip: 1.0
+  head_dropout: 0.1
+  max_length: 512          # PhoBERT is capped at its own 256
+  eval_batch_size: 64
+  micro_batch_size: null   # e.g. 16 to accumulate gradients on a small GPU
+  qa_stride: 128
+  qa_max_question: 64
+  qa_max_answer_tokens: 64
+  precision: auto          # bf16 where supported, else fp16 (fp32 for mDeBERTa)

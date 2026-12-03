@@ -26,8 +26,9 @@ import torch
 
 from hamic.downstream.metrics import (
     classification_scores,
-    entity_f1,
+    entity_scores,
     qa_scores,
+    token_accuracy,
     token_weighted_f1,
 )
 from hamic.downstream.tasks import TaskData
@@ -472,7 +473,8 @@ def run_task(
                 row["tags"][: len(p)] for row, p in zip(data.splits[role], predicted, strict=True)
             ]
             return {
-                "entity_f1": entity_f1(predicted, gold),
+                **entity_scores(predicted, gold),
+                "accuracy": token_accuracy(predicted, gold),
                 "weighted_f1": token_weighted_f1(predicted, gold),
             }
 
