@@ -445,7 +445,9 @@ def precision_for(protocol: Protocol, backbone: BackboneSpec, device: torch.devi
         return "fp32"
     requested = protocol.precision
     if requested == "auto":
-        if torch.cuda.is_bf16_supported():
+        # Native bf16 needs compute capability 8.0+ (Ampere); ``is_bf16_supported()`` also
+        # counts emulation, which on a T4 runs at fp32 speed.
+        if torch.cuda.get_device_capability(device)[0] >= 8:
             return "bf16"
         return "fp16" if backbone.fp16 else "fp32"
     if requested == "fp16" and not backbone.fp16:
