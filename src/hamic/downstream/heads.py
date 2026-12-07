@@ -27,15 +27,22 @@ IGNORE = -100
 def load_encoder(model_id: str, revision: str | None = None, dtype: Any = None) -> Any:
     """The bare encoder (no pooler, no task or LM head) of ``model_id``.
 
+    Weights load in float32 unless ``dtype`` is given.
+
     Hub kernels are off: recent ``transformers`` versions otherwise download community CUDA
     kernels and query the Hub on every ``train()``/``eval()`` switch, which is slow and makes
     the numbers depend on the environment.
     """
     from transformers import AutoModel
 
-    kwargs: dict[str, Any] = {"revision": revision, "use_kernels": False}
-    if dtype is not None:
-        kwargs["dtype"] = dtype
+    # fp32 master weights unless asked otherwise: ``from_pretrained`` otherwise keeps the
+    # checkpoint's dtype (mDeBERTa-v3 ships fp16 weights, SEA-LION-ModernBERT declares bf16),
+    # and pure half-precision training loses the optimizer's small updates.
+    kwargs: dict[str, Any] = {
+        "revision": revision,
+        "use_kernels": False,
+        "dtype": dtype if dtype is not None else torch.float32,
+    }
     try:
         return AutoModel.from_pretrained(model_id, add_pooling_layer=False, **kwargs)
     except TypeError:  # architectures without a pooler take no such argument
