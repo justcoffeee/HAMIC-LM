@@ -701,6 +701,12 @@ def _parser() -> argparse.ArgumentParser:
             cmd.add_argument("--device", default="auto")
             cmd.add_argument("--cache-dir", default=".hamic-bench")
             cmd.add_argument("--hours", type=float, help="start no new run after this many hours")
+            cmd.add_argument(
+                "--wait",
+                type=float,
+                metavar="SECONDS",
+                help="poll every SECONDS for runs waiting on another process's search",
+            )
             cmd.set_defaults(func=_cmd_bench_run)
         else:
             cmd.set_defaults(func=_cmd_bench_summarize)
@@ -810,6 +816,7 @@ def _cmd_bench_run(args: argparse.Namespace) -> int:
         device=args.device,
         deadline=deadline,
         log=lambda line: print(line, flush=True),
+        wait_seconds=args.wait,
     )
     _print_json(counts)
     return 0

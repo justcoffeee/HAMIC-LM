@@ -143,6 +143,9 @@ class BenchmarkConfig:
     grids: dict[str, Grid]
     task_grids: dict[str, dict[str, Grid]] = field(default_factory=dict)
     protocol: Protocol = field(default_factory=Protocol)
+    #: Only our encoder searches; every other encoder runs its final seeds with the setting
+    #: our encoder chose on that task (and waits until that search is done).
+    follow_ours: bool = False
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> BenchmarkConfig:
@@ -169,7 +172,15 @@ class BenchmarkConfig:
                 for task, groups in (data.get("task_grids") or {}).items()
             },
             protocol=Protocol(**(data.get("protocol") or {})),
+            follow_ours=bool(data.get("follow_ours", False)),
         )
+
+    def ours(self) -> BackboneSpec:
+        """Our encoder (the one whose search the others follow)."""
+        found = [BACKBONES[n] for n in self.backbones if BACKBONES[n].ours]
+        if len(found) != 1:
+            raise ValueError("follow_ours needs exactly one of our encoders in `backbones`")
+        return found[0]
 
     def grid(self, task: str, backbone: BackboneSpec) -> Grid:
         """The grid of ``backbone`` on ``task``: ``ours``, ``large`` or ``base``."""
@@ -744,8 +755,14 @@ def run_benchmark(
     device: str = "auto",
     deadline: float | None = None,
     log: Log = print,
+    wait_seconds: float | None = None,
 ) -> dict[str, int]:
     """Run every missing search and final run; return counts of runs done and skipped.
+
+    With ``config.follow_ours``, our encoder's searches run first (all tasks), and the other
+    encoders run their final seeds with the setting it chose; runs whose task is not yet
+    searched are counted as waiting. ``wait_seconds`` makes the call poll for those (a second
+    process, e.g. on another GPU, may be doing the search) until they can run or the deadline.
 
     Args:
         config: The benchmark.
@@ -757,6 +774,8 @@ def run_benchmark(
         device: ``"auto"``, ``"cuda"`` or ``"cpu"``.
         deadline: ``time.monotonic()`` value after which no new run starts.
         log: Progress output.
+        wait_seconds: Poll interval for runs waiting on another process's search (``None``:
+            return instead of waiting).
     """
     torch_device = torch.device(
         ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
@@ -767,29 +786,69 @@ def run_benchmark(
     runner = _Runner(
         config, store, cache_dir, torch_device, deadline, log, _environment(torch_device)
     )
-    for task in tasks or config.tasks:
-        for name in backbones or config.backbones:
+    task_list = list(tasks or config.tasks)
+    names = list(backbones or config.backbones)
+    while True:
+        runner.counts["waiting"] = runner.counts["skipped"] = 0
+        done_before = runner.counts["done"]
+        if not _benchmark_pass(config, store, runner, phases, task_list, names, log):
+            return runner.counts
+        waiting = runner.counts["waiting"]
+        if not waiting or wait_seconds is None:
+            return runner.counts
+        if runner.counts["done"] > done_before:
+            continue  # runs finished meanwhile: look again at once
+        if deadline is not None and time.monotonic() + wait_seconds > deadline:
+            return runner.counts
+        log(f"{waiting} runs wait for another process's search; again in {wait_seconds:g} s")
+        time.sleep(wait_seconds)
+
+
+def _benchmark_pass(
+    config: BenchmarkConfig,
+    store: ResultStore,
+    runner: _Runner,
+    phases: Sequence[str],
+    tasks: list[str],
+    names: list[str],
+    log: Log,
+) -> bool:
+    """One pass over every (task, encoder); ``False`` once the deadline has passed."""
+    ours = config.ours() if config.follow_ours else None
+    if ours is not None and ours.name in names and "search" in phases:
+        # Our searches first, so that the other encoders (maybe on another GPU) can start.
+        for task in tasks:
+            for hp in config.grid(task, ours).settings():
+                for seed in config.seeds_for_search(ours):
+                    if not runner.run(task, ours, "search", hp, seed):
+                        return False
+    for task in tasks:
+        for name in names:
             backbone = BACKBONES[name]
-            grid = config.grid(task, backbone).settings()
-            search_seeds = config.seeds_for_search(backbone)
-            if "search" in phases and len(grid) > 1:
+            follows = ours is not None and name != ours.name
+            leader = ours if follows and ours is not None else backbone
+            grid = config.grid(task, leader).settings()
+            search_seeds = config.seeds_for_search(leader)
+            if "search" in phases and len(grid) > 1 and not follows:
                 for hp in grid:
                     for seed in search_seeds:
                         if not runner.run(task, backbone, "search", hp, seed):
-                            return runner.counts
+                            return False
             if "final" not in phases:
                 continue
-            final_hp, means = choose_hparams(store, task, backbone, grid, search_seeds)
+            final_hp, means = choose_hparams(store, task, leader, grid, search_seeds)
             if final_hp is None:
-                log(f"{task}/{name}: search incomplete; final runs wait for it")
+                log(f"{task}/{name}: {leader.name} search incomplete; final runs wait for it")
                 runner.counts["waiting"] += len(config.final_seeds)
                 continue
-            if means:
+            if means and not follows:
                 log(f"{task}/{name}: chose {final_hp.key} (mean dev by setting {means})")
+            elif follows:
+                log(f"{task}/{name}: {final_hp.key}, as chosen by {leader.name}")
             for seed in config.final_seeds:
                 if not runner.run(task, backbone, "final", final_hp, seed):
-                    return runner.counts
-    return runner.counts
+                    return False
+    return True
 
 
 def _rel(task: str, backbone: str, phase: str, hp: HParams, seed: int) -> str:

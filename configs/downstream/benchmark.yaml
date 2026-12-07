@@ -1,8 +1,12 @@
 # Encoder comparison on the six-task Vietnamese benchmark (docs/downstream/data-decisions.md).
 # Only the encoder changes: heads, protocol and metrics are shared (hamic.downstream.benchmark).
 #
-# 1. search: every setting of the encoder's grid x its search seeds, scored on dev only.
-# 2. final:  the best setting (mean dev) x final_seeds; test reported at the best dev epoch.
+# 1. search: only ViMoBERT searches: every setting of its grid x its search seeds, dev only.
+# 2. final:  ViMoBERT's best setting (mean dev) x final_seeds, for EVERY encoder: the other
+#            encoders run with the setting ViMoBERT chose on that task (follow_ours).
+#            Test reported at the best dev epoch.
+
+follow_ours: true
 
 tasks: [phoner, vsmec, vihsd, viquad2, vtoc, pos]
 
@@ -20,11 +24,11 @@ backbones:
   - sealion-modernbert-300m
 
 final_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-search_seeds: [101]            # other encoders
+search_seeds: [101]            # other encoders (unused while follow_ours is true)
 search_seeds_ours: [101, 102]  # ViMoBERT: two seeds per setting, less noise in the choice
 
 grids:
-  # Other encoders: the usual rates of their papers (PhoNER 5e-5, ViSoBERT/ViGLUE 2e-5).
+  # Other encoders' own grids: only used when follow_ours is false.
   base:
     learning_rates: [2.0e-5, 5.0e-5]
     batch_sizes: [32]

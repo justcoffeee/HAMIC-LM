@@ -17,7 +17,7 @@ import json
 import math
 import statistics
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,24 @@ class ResultStore:
         partial.replace(path)
         if self.remote is not None:
             self.remote.put_bytes(f"{self.prefix}/{relative}", data, f"result {relative}")
+
+    def seed_from(self, directory: str | Path, backbones: Iterable[str] | None = None) -> int:
+        """Copy (and upload) the run files of an older results folder that are missing here.
+
+        Used to move results to a new remote, e.g. from a previous Kaggle session's output.
+        Only ``<task>/<backbone>/<phase>/<run>.json`` files are taken (no summaries), and only
+        those of ``backbones`` when given (the others run again). Returns how many were copied.
+        """
+        source = Path(directory)
+        keep = None if backbones is None else set(backbones)
+        copied = 0
+        for path in sorted(source.glob("*/*/*/*.json")):
+            relative = path.relative_to(source).as_posix()
+            if (keep is not None and relative.split("/")[1] not in keep) or self.has(relative):
+                continue
+            self.put(relative, json.loads(path.read_text(encoding="utf-8")))
+            copied += 1
+        return copied
 
     def put_text(self, relative: str, text: str) -> None:
         """Write (and upload) a summary file."""

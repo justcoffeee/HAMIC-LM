@@ -267,8 +267,48 @@ def test_benchmark_searches_then_resumes(model_dir, fast_tokenizer, tmp_path, mo
     assert record["hparams"]["learning_rate"] == 1e-3
 
 
+def test_benchmark_others_follow_our_choice(model_dir, fast_tokenizer, tmp_path, monkeypatch):
+    toy = BackboneSpec("toy", str(model_dir), max_length=48)
+    ours = BackboneSpec("toy-ours", str(model_dir), max_length=48, ours=True)
+    monkeypatch.setitem(BACKBONES, "toy", toy)
+    monkeypatch.setitem(BACKBONES, "toy-ours", ours)
+    monkeypatch.setattr(bench, "load_task", lambda *a, **k: _toy("sequence"))
+    monkeypatch.setattr(bench, "load_tokenizer", lambda backbone: fast_tokenizer)
+    config = bench.BenchmarkConfig(
+        tasks=["vsmec"],
+        backbones=["toy", "toy-ours"],
+        final_seeds=[1],
+        search_seeds=[7],
+        search_seeds_ours=[7],
+        grids={
+            "base": bench.Grid((1e-2, 2e-2)),  # ignored: toy follows toy-ours
+            "large": bench.Grid((1e-2,)),
+            "ours": bench.Grid((1e-3, 5e-4)),
+        },
+        protocol=_protocol(),
+        follow_ours=True,
+    )
+    store = ResultStore(tmp_path / "results", remote=None)
+    quiet = {"device": "cpu", "log": lambda _: None}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        # Only the follower: it must wait for our search (no polling here).
+        waiting = bench.run_benchmark(config, store, tmp_path / "c", backbones=["toy"], **quiet)
+        assert waiting == {"done": 0, "skipped": 0, "waiting": 1}
+        counts = bench.run_benchmark(config, store, tmp_path / "c", **quiet)
+    # toy-ours: 2 settings x 1 seed + 1 final; toy: no search, 1 final.
+    assert counts["done"] == 2 + 1 + 1
+    assert not list(store.records("vsmec", "toy", "search"))
+    (chosen,) = store.records("vsmec", "toy-ours", "final")
+    (follower,) = store.records("vsmec", "toy", "final")
+    assert follower["hparams"] == chosen["hparams"]
+    assert follower["hparams"]["learning_rate"] in {1e-3, 5e-4}
+
+
 def test_benchmark_config_loads():
     config = bench.BenchmarkConfig.from_yaml("configs/downstream/benchmark.yaml")
+    assert config.follow_ours
+    assert config.ours().name == "vimobert-s"
     assert len(config.final_seeds) == 10
     assert config.tasks == ["phoner", "vsmec", "vihsd", "viquad2", "vtoc", "pos"]
     ours = BACKBONES["vimobert-s"]
@@ -276,3 +316,27 @@ def test_benchmark_config_loads():
         config.grid("vsmec", BACKBONES["mbert"]).settings()
     )
     assert config.grid("viquad2", ours) != config.grid("vsmec", ours)
+
+
+def test_result_store_seeds_from_an_old_folder(tmp_path):
+    class Remote:
+        def __init__(self):
+            self.files = {}
+
+        def put_bytes(self, path, data, message):
+            self.files[path] = data
+
+    old = ResultStore(tmp_path / "old")
+    old.put("phoner/mbert/final/lr5e-05-bs32-wu0.1-seed1.json", {"test": {"entity_f1": 93.5}})
+    old.put("phoner/mdeberta-v3/final/lr2e-05-bs32-wu0.1-seed1.json", {"test": {"f1": 0.0}})
+    old.put_text("summary.md", "old summary")
+    remote = Remote()
+    new = ResultStore(tmp_path / "new", remote=remote)
+    new.put("phoner/xlmr-base/final/lr5e-05-bs32-wu0.1-seed1.json", {"test": {"f1": 94.6}})
+
+    assert new.seed_from(tmp_path / "old", backbones=["mbert", "xlmr-base"]) == 1
+    assert new.has("phoner/mbert/final/lr5e-05-bs32-wu0.1-seed1.json")
+    assert not new.has("phoner/mdeberta-v3/final/lr2e-05-bs32-wu0.1-seed1.json")
+    assert not (tmp_path / "new" / "summary.md").exists()
+    assert "benchmark/phoner/mbert/final/lr5e-05-bs32-wu0.1-seed1.json" in remote.files
+    assert new.seed_from(tmp_path / "old", backbones=["mbert", "xlmr-base"]) == 0  # idempotent
