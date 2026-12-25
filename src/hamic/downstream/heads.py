@@ -14,6 +14,7 @@ The encoder's own configuration (its dropout included) is left as published.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import torch
@@ -35,6 +36,9 @@ def load_encoder(model_id: str, revision: str | None = None, dtype: Any = None) 
     """
     from transformers import AutoModel
 
+    # For checkpoints without safetensors, ``transformers`` downloads a converted copy in a
+    # background thread; the process cannot exit until that second download ends.
+    os.environ.setdefault("DISABLE_SAFETENSORS_CONVERSION", "1")
     # fp32 master weights unless asked otherwise: ``from_pretrained`` otherwise keeps the
     # checkpoint's dtype (mDeBERTa-v3 ships fp16 weights, SEA-LION-ModernBERT declares bf16),
     # and pure half-precision training loses the optimizer's small updates.

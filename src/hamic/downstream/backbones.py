@@ -74,6 +74,7 @@ BACKBONES: dict[str, BackboneSpec] = {
         ),
         BackboneSpec("visobert", "uitnlp/visobert"),
         BackboneSpec("cafebert", "uitnlp/CafeBERT", size="large"),
+        BackboneSpec("mmbert-base", "jhu-clsp/mmBERT-base"),
         BackboneSpec("sealion-modernbert-300m", "aisingapore/SEA-LION-ModernBERT-300M"),
         BackboneSpec(
             "sealion-modernbert-600m", "aisingapore/SEA-LION-ModernBERT-600M", size="large"
